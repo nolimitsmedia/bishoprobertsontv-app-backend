@@ -3,6 +3,7 @@ const express = require("express");
 const router = express.Router();
 const db = require("../db");
 const authenticate = require("../middleware/authenticate");
+const { publicVideo } = require("../lib/videoAccess");
 
 /* -------------------- helpers -------------------- */
 const slugify = (s) =>
@@ -192,7 +193,8 @@ router.get("/public/:idOrSlug", async (req, res) => {
       "Cache-Control",
       "public, max-age=30, stale-while-revalidate=120",
     );
-    res.json({ ...playlist, videos: vids.rows });
+    // signed-out visitors: no full-video ids or files (lib/videoAccess.js)
+    res.json({ ...playlist, videos: vids.rows.map(publicVideo) });
   } catch (e) {
     console.error("[GET /playlists/public/:idOrSlug] error:", e);
     res.status(500).json({ message: "Failed to fetch playlist" });

@@ -12,7 +12,9 @@ router.get("/:id/playback-url", async (req, res) => {
       return res.status(400).json({ ok: false, message: "Invalid id" });
 
     const vr = await db.query(
-      `SELECT id, title, video_url, visibility
+      `SELECT id, title, video_url, visibility,
+              COALESCE(is_premium, TRUE) AS is_premium,
+              COALESCE(is_published, FALSE) AS is_published
        FROM videos
        WHERE id=$1
        LIMIT 1`,
@@ -25,8 +27,9 @@ router.get("/:id/playback-url", async (req, res) => {
     const v = vr.rows[0];
     const visibility = String(v.visibility || "private").toLowerCase();
 
-    // If private, enforce auth (you can tighten this later with roles/subscription)
-    if (visibility === "private") {
+    // Private or members-only (is_premium), or not published yet: the full
+    // video's address only goes to someone signed in.
+    if (visibility === "private" || v.is_premium || !v.is_published) {
       // requireAuth is middleware style; call it inline to avoid creating a second route
       return requireAuth(req, res, async () => {
         const out = await resolvePlaybackUrl(v);

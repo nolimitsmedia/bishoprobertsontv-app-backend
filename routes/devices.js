@@ -64,12 +64,10 @@ function ensureDeviceTable() {
 
 /* ───────── helpers ───────── */
 const randomToken = (bytes) => crypto.randomBytes(bytes).toString("base64url");
-const sha256 = (s) =>
-  crypto.createHash("sha256").update(String(s)).digest("hex");
+const sha256 = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
 function humanCode(len = 6) {
   let s = "";
-  for (let i = 0; i < len; i += 1)
-    s += ALPHABET[crypto.randomInt(ALPHABET.length)];
+  for (let i = 0; i < len; i += 1) s += ALPHABET[crypto.randomInt(ALPHABET.length)];
   return s;
 }
 const cleanCode = (v) =>
@@ -77,16 +75,7 @@ const cleanCode = (v) =>
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, "")
     .slice(0, 12);
-const TYPES = [
-  "firetv",
-  "androidtv",
-  "googletv",
-  "samsung",
-  "lg",
-  "appletv",
-  "roku",
-  "web",
-];
+const TYPES = ["firetv", "androidtv", "googletv", "samsung", "lg", "appletv", "roku", "web"];
 const LABEL = {
   firetv: "Fire TV",
   androidtv: "Android TV",
@@ -97,31 +86,17 @@ const LABEL = {
   roku: "Roku",
   web: "TV browser",
 };
-const cleanType = (v) =>
-  TYPES.includes(String(v || "").toLowerCase())
-    ? String(v).toLowerCase()
-    : "web";
-const cleanName = (v) =>
-  String(v || "")
-    .replace(/[\u0000-\u001f]/g, "")
-    .trim()
-    .slice(0, 60);
+const cleanType = (v) => (TYPES.includes(String(v || "").toLowerCase()) ? String(v).toLowerCase() : "web");
+const cleanName = (v) => String(v || "").replace(/[\u0000-\u001f]/g, "").trim().slice(0, 60);
 
 async function accessTokenFor(row) {
-  const { rows } = await db.query(
-    "SELECT id, email, role FROM users WHERE id = $1",
-    [row.user_id],
-  );
+  const { rows } = await db.query("SELECT id, email, role FROM users WHERE id = $1", [row.user_id]);
   const u = rows[0];
   if (!u) return null;
   return jwt.sign(
-    {
-      id: u.id,
-      email: u.email,
-      role: u.role || "user",
-      device_id: row.id,
-      kind: "tv",
-    },
+    // A TV pass is for watching only: it never carries the account's staff role,
+    // even when an administrator signs in a TV.
+    { id: u.id, email: u.email, role: "user", device_id: row.id, kind: "tv" },
     secret(),
     { expiresIn: ACCESS_TTL },
   );
@@ -131,9 +106,7 @@ async function accessTokenFor(row) {
 const attempts = new Map();
 function tooManyTries(userId) {
   const now = Date.now();
-  const list = (attempts.get(userId) || []).filter(
-    (t) => now - t < 10 * 60 * 1000,
-  );
+  const list = (attempts.get(userId) || []).filter((t) => now - t < 10 * 60 * 1000);
   list.push(now);
   attempts.set(userId, list);
   return list.length > 10;
@@ -151,13 +124,7 @@ router.post("/pair", async (req, res) => {
         const r = await db.query(
           `INSERT INTO device_links (device_code, user_code, device_type, name, expires_at)
            VALUES ($1,$2,$3,$4,$5) RETURNING *`,
-          [
-            randomToken(24),
-            humanCode(6),
-            type,
-            cleanName(req.body?.device_name) || LABEL[type],
-            expires,
-          ],
+          [randomToken(24), humanCode(6), type, cleanName(req.body?.device_name) || LABEL[type], expires],
         );
         row = r.rows[0];
       } catch (e) {
@@ -183,21 +150,14 @@ router.post("/activate", requireAuth, async (req, res) => {
   try {
     await ensureDeviceTable();
     const userId = req.user?.id;
-    if (!userId)
-      return res.status(401).json({ message: "Please sign in first." });
+    if (!userId) return res.status(401).json({ message: "Please sign in first." });
     if (req.user?.device_id)
-      return res
-        .status(403)
-        .json({ message: "Sign in on a phone or computer to add a TV." });
+      return res.status(403).json({ message: "Sign in on a phone or computer to add a TV." });
     if (tooManyTries(userId))
-      return res
-        .status(429)
-        .json({ message: "Too many tries. Wait a few minutes and try again." });
+      return res.status(429).json({ message: "Too many tries. Wait a few minutes and try again." });
     const code = cleanCode(req.body?.user_code || req.body?.code);
     if (code.length !== 6)
-      return res
-        .status(400)
-        .json({ message: "Enter the 6-character code shown on your TV." });
+      return res.status(400).json({ message: "Enter the 6-character code shown on your TV." });
     const { rows } = await db.query(
       `UPDATE device_links SET status='linked', user_id=$1, linked_at=NOW()
         WHERE user_code=$2 AND status='pending' AND expires_at > NOW()
@@ -206,17 +166,9 @@ router.post("/activate", requireAuth, async (req, res) => {
     );
     if (!rows[0])
       return res.status(404).json({
-        message:
-          "That code isn't valid or has expired. Check the code on your TV, or start again on the TV for a new one.",
+        message: "That code isn't valid or has expired. Check the code on your TV, or start again on the TV for a new one.",
       });
-    res.json({
-      ok: true,
-      device: {
-        id: rows[0].id,
-        name: rows[0].name,
-        device_type: rows[0].device_type,
-      },
-    });
+    res.json({ ok: true, device: { id: rows[0].id, name: rows[0].name, device_type: rows[0].device_type } });
   } catch (e) {
     console.error("POST /devices/activate error:", e);
     res.status(500).json({ message: "Failed to activate device" });
@@ -229,15 +181,11 @@ router.get("/poll", async (req, res) => {
     await ensureDeviceTable();
     const code = String(req.query.device_code || "");
     if (!code) return res.status(400).json({ message: "device_code required" });
-    const { rows } = await db.query(
-      "SELECT * FROM device_links WHERE device_code=$1 LIMIT 1",
-      [code],
-    );
+    const { rows } = await db.query("SELECT * FROM device_links WHERE device_code=$1 LIMIT 1", [code]);
     const row = rows[0];
     if (!row) return res.status(404).json({ status: "not_found" });
     if (row.status === "pending") {
-      if (new Date(row.expires_at) < new Date())
-        return res.json({ status: "expired" });
+      if (new Date(row.expires_at) < new Date()) return res.json({ status: "expired" });
       return res.json({ status: "pending", poll_interval: POLL_SECONDS });
     }
     if (row.status !== "linked") return res.json({ status: "expired" }); // already used or removed
@@ -252,11 +200,7 @@ router.get("/poll", async (req, res) => {
     if (!upd.rows[0]) return res.json({ status: "expired" });
     const token = await accessTokenFor(upd.rows[0]);
     if (!token) return res.json({ status: "expired" });
-    const u = (
-      await db.query("SELECT id, name, email FROM users WHERE id=$1", [
-        row.user_id,
-      ])
-    ).rows[0];
+    const u = (await db.query("SELECT id, name, email FROM users WHERE id=$1", [row.user_id])).rows[0];
     res.json({ status: "linked", token, refresh_token: refresh, user: u });
   } catch (e) {
     console.error("GET /devices/poll error:", e);
@@ -275,13 +219,7 @@ router.post("/refresh", async (req, res) => {
         WHERE refresh_hash=$1 AND status='active' RETURNING *`,
       [sha256(key)],
     );
-    if (!rows[0])
-      return res
-        .status(401)
-        .json({
-          status: "revoked",
-          message: "This TV was signed out. Sign in again.",
-        });
+    if (!rows[0]) return res.status(401).json({ status: "revoked", message: "This TV was signed out. Sign in again." });
     const token = await accessTokenFor(rows[0]);
     if (!token) return res.status(401).json({ status: "revoked" });
     res.json({ status: "ok", token });
@@ -302,13 +240,7 @@ router.get("/", requireAuth, async (req, res) => {
         ORDER BY COALESCE(last_seen_at, linked_at) DESC`,
       [req.user.id],
     );
-    res.json({
-      ok: true,
-      items: rows.map((r) => ({
-        ...r,
-        type_label: LABEL[r.device_type] || "TV",
-      })),
-    });
+    res.json({ ok: true, items: rows.map((r) => ({ ...r, type_label: LABEL[r.device_type] || "TV" })) });
   } catch (e) {
     console.error("GET /devices error:", e);
     res.status(500).json({ message: "Could not load your TVs" });

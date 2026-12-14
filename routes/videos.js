@@ -433,19 +433,46 @@ function bunnySignUrl(inputUrl, { ttlSeconds = 3600, tokenPath = null } = {}) {
   return signed.toString();
 }
 
-function encodeProxyUrl(u) {
-  return Buffer.from(String(u || ""), "utf8")
+// Preview proxy addresses are signed: "<address>.<kind>.<expires>.<signature>",
+// tied to ONE video. Without the signature anyone could ask the proxy for any
+// file on Bunny (a full video's files included) and get past Bunny's own
+// protection. kind: "f" = a whole preview file (byte-limited, see the
+// preview-proxy route), "s" = a playlist or segment from a trimmed playlist.
+function proxySecret() {
+  return String(process.env.PREVIEW_PROXY_SECRET || process.env.JWT_SECRET || "").trim();
+}
+function b64url(buf) {
+  return Buffer.from(buf)
     .toString("base64")
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/g, "");
 }
+function proxySignature(videoId, kind, exp, enc) {
+  return b64url(
+    crypto.createHmac("sha256", proxySecret()).update(`${videoId}|${kind}|${exp}|${enc}`).digest(),
+  ).slice(0, 32);
+}
+function encodeProxyUrl(u, videoId, ttl = 900, kind = "s") {
+  const enc = b64url(Buffer.from(String(u || ""), "utf8"));
+  const exp = Math.floor(Date.now() / 1000) + Math.max(60, Math.floor(Number(ttl) || 900));
+  return `${enc}.${kind}.${exp}.${proxySignature(String(videoId), kind, exp, enc)}`;
+}
 
-function decodeProxyUrl(v) {
-  const raw = String(v || "")
-    .replace(/-/g, "+")
-    .replace(/_/g, "/");
-  return Buffer.from(raw, "base64").toString("utf8");
+// { target, kind } when the address is genuine, for this video, and not
+// expired; otherwise null.
+function decodeProxyUrl(v, videoId) {
+  const parts = String(v || "").split(".");
+  if (parts.length !== 4 || !proxySecret()) return null;
+  const [enc, kind, expStr, sig] = parts;
+  const exp = Number(expStr);
+  if (!/^[fs]$/.test(kind) || !Number.isFinite(exp) || exp < Date.now() / 1000) return null;
+  const want = proxySignature(String(videoId), kind, exp, enc);
+  const a = Buffer.from(sig);
+  const b = Buffer.from(want);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  const target = Buffer.from(enc.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+  return { target, kind };
 }
 
 function isHlsUrl(u) {
@@ -806,38 +833,11 @@ function isPlaylistResponse(url, contentType) {
 // Release 2.3: public LISTS (catalog, related videos) only need what a card
 // shows. Playback addresses, Bunny ids, import details and storage keys are
 // removed, so the full videos can't be found from a list.
-const PRIVATE_FIELDS = [
-  "video_url",
-  "playback_url",
-  "embed_url",
-  "hls_url",
-  "bunny_video_id",
-  "provider_key",
-  "source_meta",
-  "wasabi_key",
-  "wasabi_bucket",
-  "wasabi_region",
-  "wasabi_endpoint",
-  "preview_video_url",
-  "preview_embed_url",
-  "preview_bunny_video_id",
-];
-const PRIVATE_META = [
-  "bunny_stream_import",
-  "bunny_stream_migration",
-  "wasabi_import",
-  "preview_clip",
-];
+// Signed-out view of a video: lib/videoAccess.js (shared with collections,
+// viewer search, series, playback-url).
+const { publicVideo, embedForRow, signBunnyEmbed } = require("../lib/videoAccess");
 function publicListItem(row) {
-  if (!row || typeof row !== "object") return row;
-  const out = { ...row };
-  for (const k of PRIVATE_FIELDS) delete out[k];
-  if (out.metadata && typeof out.metadata === "object") {
-    const m = { ...out.metadata };
-    for (const k of PRIVATE_META) delete m[k];
-    out.metadata = m;
-  }
-  return out;
+  return publicVideo(row);
 }
 
 // Signed-out view of a video that has a real preview clip (Release 2.3).
@@ -873,6 +873,13 @@ function previewClipView(row, previewSeconds) {
     provider: "bunny_stream",
     bunny_library_id: libraryId,
     preview_bunny_video_id: row.preview_bunny_video_id,
+    // the clip lives in the same Bunny library: sign its player link too
+    preview_embed_url:
+      libraryId && row.preview_bunny_video_id
+        ? signBunnyEmbed(
+            `https://iframe.mediadelivery.net/embed/${libraryId}/${row.preview_bunny_video_id}`,
+          )
+        : null,
     preview_duration_seconds: row.preview_duration_seconds || previewSeconds,
     free_preview_seconds: previewSeconds,
     video_url: null,
@@ -895,7 +902,7 @@ function rewriteM3u8(
     const absoluteChild = new URL(ref, sourceUrl).toString();
     if (!/^https?:/i.test(absoluteChild)) return ref;
     const playableChild = signPlaybackUrlForRow(row, absoluteChild, ttlSeconds);
-    return `/api/videos/public/${videoId}/preview-proxy?u=${encodeProxyUrl(playableChild)}`;
+    return `/api/videos/public/${videoId}/preview-proxy?u=${encodeProxyUrl(playableChild, videoId, ttlSeconds, "s")}`;
   };
   const body =
     previewSeconds > 0
@@ -1002,6 +1009,35 @@ function coerceProgressSeconds(v, fallback = 0) {
 }
 
 /* -------------------- PUBLIC ROUTES -------------------- */
+
+// GET /api/videos/public/embed-link?u=<Bunny player link>
+// A page-builder video block on a public page asks for its signed Bunny link
+// here (needed once Bunny's embed protection is on). Members-only videos
+// are signed only for someone signed in; anything else is signed for all.
+router.get("/public/embed-link", async (req, res) => {
+  try {
+    const url = String(req.query.u || "").trim();
+    const m = url.match(/^https:\/\/(?:iframe|player)\.mediadelivery\.net\/(?:embed|play)\/(\d+)\/([0-9a-f-]{20,40})/i);
+    if (!m) return res.status(400).json({ ok: false, message: "Not a Bunny Stream link" });
+    const guid = m[2];
+    const r = await db.query(
+      `SELECT COALESCE(is_premium, TRUE) AS is_premium
+         FROM videos
+        WHERE bunny_video_id = $1 OR metadata->>'bunny_video_id' = $1
+        LIMIT 1`,
+      [guid],
+    );
+    const membersOnly = r.rows[0]?.is_premium === true;
+    if (membersOnly && !req.access?.id && !req.user?.id) {
+      return res.status(401).json({ ok: false, requires_login: true });
+    }
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ ok: true, url: signBunnyEmbed(url) });
+  } catch (e) {
+    console.error("[GET /videos/public/embed-link]", e.message);
+    return res.status(500).json({ ok: false });
+  }
+});
 
 router.get("/public/catalog", async (req, res) => {
   try {
@@ -1148,16 +1184,17 @@ router.get("/public/:id", async (req, res) => {
     const previewSeconds = Number(row.free_preview_seconds || 0);
 
     if (!row.video_url) {
-      row.requires_login = true;
-      return res.json(row);
+      return res.json({ ...publicVideo(row), requires_login: true });
     }
 
     if (!(previewSeconds > 0)) {
-      row.video_url = null;
-      row.playback_url = null;
-      row.embed_url = null;
-      row.requires_login = true;
-      return res.json(row);
+      return res.json({
+        ...publicVideo(row),
+        video_url: null,
+        playback_url: null,
+        embed_url: null,
+        requires_login: true,
+      });
     }
 
     // Release 2.3: a real preview clip exists — send ONLY the clip and basic
@@ -1175,38 +1212,41 @@ router.get("/public/:id", async (req, res) => {
     const sourceUrl = getLoggedOutPreviewSource(row);
 
     if (!sourceUrl) {
-      row.video_url = null;
-      row.playback_url = null;
-      row.embed_url = null;
-      row.requires_login = true;
-      row.preview_mode = "preview_source_missing";
-      return res.json(row);
+      return res.json({
+        ...publicVideo(row),
+        video_url: null,
+        playback_url: null,
+        embed_url: null,
+        requires_login: true,
+        preview_mode: "preview_source_missing",
+      });
     }
 
     const playableUrl = signPlaybackUrlForRow(row, sourceUrl, ttl);
     const previewUrl = isHlsUrl(sourceUrl)
       ? `/api/videos/public/${row.id}/preview.m3u8`
       : isAllowedPreviewHost(playableUrl)
-        ? `/api/videos/public/${row.id}/preview-proxy?u=${encodeProxyUrl(playableUrl)}`
+        ? `/api/videos/public/${row.id}/preview-proxy?u=${encodeProxyUrl(playableUrl, row.id, ttl, "f")}`
         : playableUrl;
 
-    row.video_url = previewUrl;
-    row.playback_url = previewUrl;
-    // Never expose the Bunny Stream iframe to logged-out users unless you have
-    // a separate short preview asset. The iframe cannot be reliably stopped by
-    // our preview gate JavaScript.
-    row.embed_url = null;
-    row.requires_login = true;
-    row.preview_mode = isHlsUrl(sourceUrl)
-      ? "native_hls_preview_proxy"
-      : "native_direct_preview";
-    row.preview_source_type =
-      isBunnyStreamRow(row) && getMigrationSourceUrl(row)
-        ? "migration_source"
-        : "video_source";
-    row.signed_ttl_seconds = ttl;
-
-    return res.json(row);
+    // Only the preview address goes out: never the full video's ids or files.
+    // (The Bunny iframe can't be stopped reliably by our preview gate, so it
+    // isn't used for signed-out previews.)
+    return res.json({
+      ...publicVideo(row),
+      video_url: previewUrl,
+      playback_url: previewUrl,
+      embed_url: null,
+      requires_login: true,
+      preview_mode: isHlsUrl(sourceUrl)
+        ? "native_hls_preview_proxy"
+        : "native_direct_preview",
+      preview_source_type:
+        isBunnyStreamRow(row) && getMigrationSourceUrl(row)
+          ? "migration_source"
+          : "video_source",
+      signed_ttl_seconds: ttl,
+    });
   } catch (e) {
     console.error("[GET /videos/public/:id] error:", e);
     return res.status(500).json({ message: "Failed to fetch video" });
@@ -1294,6 +1334,49 @@ function previewMediaType(url, upstreamType) {
 router.previewMediaType = previewMediaType; // for tests
 router.previewHls = { trimMediaPlaylist, isPlaylistResponse }; // for tests
 
+function totalBytes(upstream) {
+  const cr = upstream.headers.get("content-range") || "";
+  const m = cr.match(/\/(\d+)\s*$/);
+  if (m) return Number(m[1]);
+  if (upstream.status === 200) return Number(upstream.headers.get("content-length")) || 0;
+  return 0;
+}
+function requestedRange(req, total) {
+  const m = String(req.headers.range || "").match(/bytes=(\d*)-(\d*)/);
+  if (!m) return { start: 0, end: total - 1, asked: false };
+  let start = m[1] === "" ? null : Number(m[1]);
+  let end = m[2] === "" ? total - 1 : Number(m[2]);
+  if (start === null) {
+    start = Math.max(0, total - end); // suffix range "bytes=-N"
+    end = total - 1;
+  }
+  return { start, end: Math.min(end, total - 1), asked: true };
+}
+async function limitPreviewBytes(upstream, { req, target, previewSeconds, durationSeconds }) {
+  const total = totalBytes(upstream);
+  if (!total) return { upstream };
+  const share =
+    durationSeconds > 0 ? Math.min(1, (previewSeconds + 30) / durationSeconds) : 0.15;
+  if (share >= 1) return { upstream };
+  const allowed = Math.min(total, Math.ceil(total * share) + 1024 * 1024);
+  const tail = Math.min(8 * 1024 * 1024, Math.floor(total * 0.02));
+  const { start, end } = requestedRange(req, total);
+  const inTail = start >= total - tail;
+  if (inTail || end < allowed) return { upstream };
+  try {
+    upstream.body?.destroy?.();
+  } catch {
+    /* ignore */
+  }
+  if (start >= allowed) return { refused: true, total };
+  const clipped = await fetchBunnyAsset(target, {
+    req,
+    preferClean: true,
+    headers: { Range: `bytes=${start}-${allowed - 1}` },
+  });
+  return { upstream: clipped };
+}
+
 router.get("/public/:id/preview-proxy", async (req, res) => {
   try {
     const { id } = req.params;
@@ -1306,16 +1389,34 @@ router.get("/public/:id/preview-proxy", async (req, res) => {
     if (!(previewSeconds > 0))
       return res.status(403).send("Preview unavailable");
 
-    const target = decodeProxyUrl(req.query.u);
+    const ticket = decodeProxyUrl(req.query.u, id);
+    const target = ticket?.target || "";
     if (!target || !isAllowedPreviewHost(target)) {
-      return res.status(400).send("Invalid preview asset");
+      return res.status(403).send("Preview link expired or invalid");
     }
 
-    const upstream = await fetchBunnyAsset(target, {
+    let upstream = await fetchBunnyAsset(target, {
       req,
       preferClean: true,
       headers: req.headers.range ? { Range: req.headers.range } : {},
     });
+
+    // A whole preview file (MP4): serve only the preview part of it, plus the
+    // file's last few MB (where some MP4s keep their index), so the full
+    // video can't be downloaded through the preview.
+    if (ticket.kind === "f" && (upstream.ok || upstream.status === 206)) {
+      const limited = await limitPreviewBytes(upstream, {
+        req,
+        target,
+        previewSeconds,
+        durationSeconds: Number(row.duration_seconds) || 0,
+      });
+      if (limited.refused) {
+        if (limited.total) res.setHeader("Content-Range", `bytes */${limited.total}`);
+        return res.status(416).send("Beyond the free preview");
+      }
+      upstream = limited.upstream;
+    }
 
     if (!upstream.ok && upstream.status !== 206) {
       const detail = await upstream.text().catch(() => "");
@@ -1658,6 +1759,15 @@ router.get("/:id", authenticate, async (req, res) => {
       return res.json(row);
     }
 
+    // Bunny Stream player link, signed when Bunny's embed protection is on
+    // (lib/videoAccess.js). Staff keep the stored link for the edit form and
+    // get the signed one beside it for the preview.
+    const signedEmbed = embedForRow(row);
+    if (signedEmbed) {
+      if (ownerOrAdmin) row.signed_embed_url = signedEmbed;
+      else row.embed_url = signedEmbed;
+    }
+
     if (row.video_url || row.playback_url) {
       // ✅ Use Stream-safe signing. Bunny Stream URLs must stay clean because
       // BUNNY_TOKEN_AUTH_* belongs to Bunny Storage, not the Stream CDN.
@@ -1680,6 +1790,15 @@ router.get("/:id", authenticate, async (req, res) => {
 });
 
 router.post("/", authenticate, async (req, res) => {
+  // Adding videos is for staff only (admins; Website, Content or Video
+  // Uploader areas). A member who could add a video could also publish it.
+  const a = req.access;
+  const staff =
+    !!a &&
+    (a.isAdmin ||
+      (Array.isArray(a.teamRoles) &&
+        a.teamRoles.some((r) => ["website", "content", "video_upload"].includes(r))));
+  if (!staff) return res.status(403).json({ message: "Forbidden" });
   try {
     const base = pick(req.body, [
       "title",
@@ -2111,6 +2230,16 @@ router.get("/:id/status", authenticate, async (req, res) => {
     [id],
   );
   if (!q.rows[0]) return res.status(404).json({ message: "Not found" });
+
+  // Upload progress is for staff and the uploader only: it shows Bunny ids,
+  // which members must not get for videos they can't watch yet.
+  const staff = isAdmin(req.user) || isContentStaff(req);
+  if (!staff) {
+    const own = await db.query("SELECT created_by FROM videos WHERE id=$1", [id]);
+    if (String(own.rows[0]?.created_by) !== String(req.user?.id)) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+  }
 
   // Bunny Stream transcoding happens asynchronously on Bunny.
   // Until a webhook/status sync is added, keep the local status but expose provider IDs.

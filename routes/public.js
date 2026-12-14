@@ -1,6 +1,7 @@
 // server-api/routes/public.js
 
 const express = require("express");
+const { publicVideo } = require("../lib/videoAccess");
 const router = express.Router();
 const db = require("../db");
 
@@ -192,7 +193,12 @@ router.get("/videos", async (req, res) => {
     `;
 
     const r = await db.query(sql, params);
-    const items = r.rows.map((v) => fixVideoUrls(req, v));
+    // Members-only videos: card details only, never the full video's ids or
+    // files (lib/videoAccess.js). Free videos keep their playable address.
+    const items = r.rows.map((v) => {
+      const fixed = fixVideoUrls(req, v);
+      return fixed && fixed.is_premium === false ? fixed : publicVideo(fixed);
+    });
 
     // Short cache — videos change frequently but 304s help with repeat home page loads
     res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=60");

@@ -309,7 +309,8 @@ app.use("/api/collections", attachTeamAccess, collectionsRoutes);
 app.use("/api/series", attachTeamAccess, require("./routes/series"));
 
 app.use("/api/live", attachTeamAccess, liveRoutes);
-app.use("/api/streamcontrol", streamcontrolRoutes); // keep clean single mount
+// attachTeamAccess: only staff with the Content area see the stream key.
+app.use("/api/streamcontrol", attachTeamAccess, streamcontrolRoutes); // keep clean single mount
 
 app.use("/api/site", siteRoutes);
 
@@ -493,7 +494,9 @@ app.use("/api/push", require("./routes/push"));
 
 // ✅ TUS endpoint (only mounts if ./routes/tus exists)
 if (tusRouter) {
-  app.use("/api/uploads/tus", tusRouter);
+  // Not used by the admin panel (uploads go straight to Bunny). Staff only,
+  // so strangers can't fill the server's disk.
+  app.use("/api/uploads/tus", requireArea("content"), tusRouter);
 }
 
 /* --------------------------------------------------------

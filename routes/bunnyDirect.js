@@ -8,11 +8,15 @@ const router = express.Router();
 
 const authenticate = require("../middleware/authenticate");
 
-function allowUploadRoles(req, res, next) {
-  const role = String(req.user?.role || "user").toLowerCase();
-  if (role === "user" || role === "admin" || role === "creator") return next();
-  return res.status(403).json({ message: "Forbidden: role not allowed" });
-}
+// Uploads are for staff only: administrators and team members with the
+// Website, Content or Video Uploader area (lib/teamAccess). Members used to be
+// let through here (role "user"), which let anyone with a free account start
+// uploads into the ministry's Bunny library.
+const allowUploadRoles = require("../lib/teamAccess").requireArea(
+  "website",
+  "content",
+  "video_upload",
+);
 
 function slugify(str) {
   return String(str || "")

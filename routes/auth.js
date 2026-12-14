@@ -130,6 +130,16 @@ router.post("/register", async (req, res) => {
         .json({ message: "Name, email and password are required" });
     }
 
+    // Same rule as password reset (6+ characters), and a real-looking email.
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      return res.status(400).json({ message: "Please enter a valid email address" });
+    }
+    if (password.length < 6) {
+      return res
+        .status(400)
+        .json({ message: "Password must be at least 6 characters" });
+    }
+
     // Reject duplicates early for clearer error (case-insensitive)
     const dupe = await db.query(
       `SELECT id FROM users WHERE LOWER(email)=LOWER($1) LIMIT 1`,

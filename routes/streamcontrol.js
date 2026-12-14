@@ -404,16 +404,37 @@ router.get("/:channelId/next-live", async (req, res) => {
 });
 
 /* ------------------------------------------------------------------
+   Who may see the stream key
+   The key lets anyone broadcast on the ministry's channel, so the public
+   (website, TV app) gets the channel without it. Administrators and team
+   members with the Content area (attachTeamAccess in server.js) get it all.
+-------------------------------------------------------------------*/
+let hasArea = null;
+try {
+  ({ hasArea } = require("../lib/teamAccess"));
+} catch {
+  hasArea = null;
+}
+function canSeeStreamKey(req) {
+  return !!(req.access && hasArea && hasArea(req.access, "content"));
+}
+function forViewer(req, ch) {
+  if (!ch || canSeeStreamKey(req)) return ch;
+  const { stream_key, streamKey, ingest_url, ingestUrl, ...rest } = ch;
+  return rest;
+}
+
+/* ------------------------------------------------------------------
    CHANNELS
 -------------------------------------------------------------------*/
-router.get("/channels", async (_req, res) => {
+router.get("/channels", async (req, res) => {
   try {
     const data = await scRequestAnyVersion("get", "/channels");
     const items = Array.isArray(data) ? data : data?.items || [];
-    if (!items.length) return res.json([fallbackChannel()]);
-    return res.json(items.map(normalizeChannel));
+    if (!items.length) return res.json([forViewer(req, fallbackChannel())]);
+    return res.json(items.map((c) => forViewer(req, normalizeChannel(c))));
   } catch {
-    return res.json([fallbackChannel()]);
+    return res.json([forViewer(req, fallbackChannel())]);
   }
 });
 
@@ -421,9 +442,9 @@ router.get("/channels/:id", async (req, res) => {
   const { id } = req.params;
   try {
     const data = await scRequestAnyVersion("get", `/channels/${id}`);
-    return res.json(normalizeChannel(data));
+    return res.json(forViewer(req, normalizeChannel(data)));
   } catch {
-    return res.json(fallbackChannel(id));
+    return res.json(forViewer(req, fallbackChannel(id)));
   }
 });
 
@@ -588,6 +609,9 @@ router.delete("/:channelId/publishers/:pubId", async (_req, res) => {
    Optional: Encoder + Player (kept)
 -------------------------------------------------------------------*/
 router.get("/:id/encoder", async (req, res) => {
+  if (!canSeeStreamKey(req)) {
+    return res.status(403).json({ error: "Staff only" });
+  }
   const { id } = req.params;
   try {
     const data = await scRequestAnyVersion("get", `/channels/${id}`);

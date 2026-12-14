@@ -1,5 +1,6 @@
 // server-api/routes/collections.js
 const express = require("express");
+const { publicVideo } = require("../lib/videoAccess");
 const router = express.Router();
 const db = require("../db");
 const authenticate = require("../middleware/authenticate");
@@ -166,7 +167,7 @@ router.get("/public/:idOrSlug/videos", async (req, res) => {
       [collectionId],
     );
 
-    res.json(rows.rows);
+    res.json(rows.rows.map(publicVideo)); // signed-out: no full-video ids or files
   } catch (err) {
     console.error("[GET /collections/public/:idOrSlug/videos] error:", err);
     res
