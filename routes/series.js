@@ -60,6 +60,8 @@ function optionalUser(req) {
 }
 
 const PUBLIC_VIDEO = `v.is_published = TRUE AND COALESCE(v.visibility, 'public') <> 'unlisted'`;
+// a collection marked Unpublished (visibility not 'public') never shows as a series
+const PUBLISHED = `COALESCE(p.visibility, 'public') = 'public'`;
 // admin collections only (members' playlists excluded)
 const ADMIN_OWNED = `(p.created_by IS NULL OR EXISTS (SELECT 1 FROM users u WHERE u.id = p.created_by AND LOWER(COALESCE(u.role,'')) IN ('admin','owner')))`;
 
@@ -85,7 +87,7 @@ router.get("/", async (_req, res) => {
              FROM playlist_videos pv JOIN videos v ON v.id = pv.video_id
             WHERE pv.playlist_id = p.id AND ${PUBLIC_VIDEO}
          ) x ON TRUE
-        WHERE p.is_series = TRUE AND ${ADMIN_OWNED} AND x.episode_count > 0
+        WHERE p.is_series = TRUE AND ${ADMIN_OWNED} AND ${PUBLISHED} AND x.episode_count > 0
         ORDER BY p.series_order ASC NULLS LAST, p.title ASC`,
     );
     res.set("Cache-Control", "public, max-age=30");
@@ -99,7 +101,7 @@ router.get("/", async (_req, res) => {
 async function loadSeries(key, { adminView = false } = {}) {
   const { rows } = await db.query(
     `SELECT p.* FROM playlists p
-      WHERE (p.id::text = $1 OR p.slug = $1) AND ${ADMIN_OWNED} ${adminView ? "" : "AND p.is_series = TRUE"}
+      WHERE (p.id::text = $1 OR p.slug = $1) AND ${ADMIN_OWNED} ${adminView ? "" : `AND p.is_series = TRUE AND ${PUBLISHED}`}
       LIMIT 1`,
     [String(key)],
   );
