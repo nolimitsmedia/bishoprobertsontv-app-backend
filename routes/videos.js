@@ -518,8 +518,32 @@ function getHostNameSafe(u) {
 function isBunnyStreamHost(u) {
   const host = getHostNameSafe(u);
   return (
-    /^vz-\d+\.b-cdn\.net$/i.test(host) || host.endsWith(".mediadelivery.net")
+    /^vz-[a-z0-9-]+\.b-cdn\.net$/i.test(host) ||
+    host.endsWith(".mediadelivery.net")
   );
+}
+
+// Older uploads saved Bunny Stream addresses as vz-<library number>.b-cdn.net,
+// a guess that Bunny doesn't serve (403 "unconfigured"). Each library has its own
+// address (Bunny -> Stream -> library -> API -> "CDN Hostname"). When
+// BUNNY_STREAM_CDN_HOST is set, swap the guessed address for the real one.
+function fixStreamHost(url) {
+  const real = String(process.env.BUNNY_STREAM_CDN_HOST || "")
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/.*$/, "")
+    .toLowerCase();
+  if (!real || !url) return url;
+  try {
+    const u = new URL(url);
+    if (/^vz-\d+\.b-cdn\.net$/i.test(u.hostname) && u.hostname !== real) {
+      u.hostname = real;
+      return u.toString();
+    }
+  } catch {
+    /* not an address */
+  }
+  return url;
 }
 
 function isBunnyStreamRow(row) {
@@ -722,7 +746,7 @@ function signPlaybackUrlForRow(row, inputUrl, ttlSeconds) {
   // The BUNNY_TOKEN_AUTH_* env values belong to Bunny Storage. Signing Stream
   // HLS URLs with that key causes 403/unconfigured responses from vz-*.b-cdn.net.
   if (isBunnyStreamRow(row) || isBunnyStreamHost(inputUrl)) {
-    return signStreamCdnUrl(cleanBunnyUrl(inputUrl), ttlSeconds);
+    return signStreamCdnUrl(cleanBunnyUrl(fixStreamHost(inputUrl)), ttlSeconds);
   }
 
   return bunnySignUrl(inputUrl, {
