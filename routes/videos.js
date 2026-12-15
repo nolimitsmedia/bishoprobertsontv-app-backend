@@ -685,6 +685,36 @@ async function pickPlayableOriginal(row, source, ttlSeconds) {
   return encoded; // nothing confirmed: the usual form
 }
 
+// Bunny Stream "CDN token authentication" (library -> Security). When it is
+// ON, Bunny refuses unsigned playlist/segment requests with 403. Set
+// BUNNY_STREAM_CDN_TOKEN_KEY (the Stream pull zone's token key) and we sign
+// with token_path = the video's folder, so the playlist and every rendition
+// and segment under it work. Without the key, addresses stay unsigned.
+const STREAM_CDN_KEY = process.env.BUNNY_STREAM_CDN_TOKEN_KEY || "";
+function signStreamCdnUrl(url, ttlSeconds) {
+  if (!STREAM_CDN_KEY || !url) return url;
+  try {
+    const u = new URL(url);
+    const first = u.pathname.split("/").filter(Boolean)[0];
+    if (!first) return url;
+    const tp = `/${first}/`;
+    const expires =
+      Math.floor(Date.now() / 1000) + Math.max(60, Number(ttlSeconds) || 3600);
+    const token = base64UrlNoPad(
+      crypto
+        .createHash("sha256")
+        .update(`${STREAM_CDN_KEY}${u.pathname}${expires}token_path=${tp}`)
+        .digest(),
+    );
+    u.searchParams.set("token", token);
+    u.searchParams.set("expires", String(expires));
+    u.searchParams.set("token_path", tp);
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
 function signPlaybackUrlForRow(row, inputUrl, ttlSeconds) {
   if (!inputUrl) return "";
 
@@ -692,7 +722,7 @@ function signPlaybackUrlForRow(row, inputUrl, ttlSeconds) {
   // The BUNNY_TOKEN_AUTH_* env values belong to Bunny Storage. Signing Stream
   // HLS URLs with that key causes 403/unconfigured responses from vz-*.b-cdn.net.
   if (isBunnyStreamRow(row) || isBunnyStreamHost(inputUrl)) {
-    return cleanBunnyUrl(inputUrl);
+    return signStreamCdnUrl(cleanBunnyUrl(inputUrl), ttlSeconds);
   }
 
   return bunnySignUrl(inputUrl, {
@@ -751,7 +781,9 @@ async function fetchBunnyAsset(
   // For Bunny Stream, request the clean URL only. Do not retry a signed Stream
   // URL because the storage token is not valid for the Stream CDN.
   const attempts = isBunnyStreamHost(cleanUrl)
-    ? [cleanUrl]
+    ? STREAM_CDN_KEY && cleanUrl !== url
+      ? [url]
+      : [cleanUrl]
     : preferClean && cleanUrl !== url
       ? [cleanUrl, url]
       : [url, cleanUrl];
@@ -1286,6 +1318,9 @@ router.get("/public/:id/preview.m3u8", async (req, res) => {
       console.error(
         "[preview.m3u8] upstream failed",
         upstream.status,
+        "host=" + getHostNameSafe(playlistUrl),
+        "referer=" + getPreviewRequestOrigin(req),
+        "signed=" + (/[?&]token=/.test(playlistUrl) ? "yes" : "no"),
         detail.slice(0, 250),
       );
       return res.status(upstream.status).send("Preview playlist unavailable");

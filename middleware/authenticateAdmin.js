@@ -38,6 +38,12 @@ module.exports = async function authenticateAdmin(req, res, next) {
     }
 
     const payload = jwt.verify(token, secret);
+    // A TV pass is for watching only, never for admin pages.
+    if (payload?.kind === "tv") {
+      return res
+        .status(403)
+        .json({ ok: false, error: "Admin access required" });
+    }
     const id = Number(payload?.sub || payload?.id || payload?.user?.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
       return res.status(401).json({ ok: false, error: "Unauthorized" });
