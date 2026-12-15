@@ -107,7 +107,7 @@ async function loadSeries(key, { adminView = false } = {}) {
 }
 async function episodesOf(id, { onlyPublic = true } = {}) {
   const { rows } = await db.query(
-    `SELECT v.id, v.title, v.slug, v.thumbnail_url, v.duration_seconds, v.short_description, v.description,
+    `SELECT v.id, v.title, v.thumbnail_url, v.duration_seconds, v.short_description, v.description,
             v.is_published, v.visibility, v.is_premium, pv.sort_index
        FROM playlist_videos pv JOIN videos v ON v.id = pv.video_id
       WHERE pv.playlist_id = $1 ${onlyPublic ? `AND ${PUBLIC_VIDEO}` : ""}
