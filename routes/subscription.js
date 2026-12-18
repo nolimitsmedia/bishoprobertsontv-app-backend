@@ -1,6 +1,10 @@
 // server-api/routes/subscription.js
 const express = require("express");
 const router = express.Router();
+
+// Creating, editing, deleting and copying plans: staff with the Plans area
+// only. (Before, any signed-in member could, e.g. set a plan's price to 0.)
+const plansStaff = require("../lib/teamAccess").requireArea("plans");
 const db = require("../db");
 
 // ✅ Use your real auth middleware
@@ -387,7 +391,7 @@ router.get("/plans/:id", async (req, res) => {
   }
 });
 
-router.post("/plans", requireAuth, async (req, res) => {
+router.post("/plans", plansStaff, async (req, res) => {
   try {
     await initOnce();
     const {
@@ -434,7 +438,7 @@ router.post("/plans", requireAuth, async (req, res) => {
   }
 });
 
-router.put("/plans/:id", requireAuth, async (req, res) => {
+router.put("/plans/:id", plansStaff, async (req, res) => {
   try {
     await initOnce();
     const id = req.params.id;
@@ -497,7 +501,7 @@ router.put("/plans/:id", requireAuth, async (req, res) => {
   }
 });
 
-router.delete("/plans/:id", requireAuth, async (req, res) => {
+router.delete("/plans/:id", plansStaff, async (req, res) => {
   try {
     await initOnce();
     await db.query("DELETE FROM subscription_plans WHERE id=$1", [
@@ -510,7 +514,7 @@ router.delete("/plans/:id", requireAuth, async (req, res) => {
   }
 });
 
-router.post("/plans/:id/duplicate", requireAuth, async (req, res) => {
+router.post("/plans/:id/duplicate", plansStaff, async (req, res) => {
   try {
     await initOnce();
     const { rows } = await db.query(
@@ -664,6 +668,16 @@ router.post("/subscribe", requireAuth, async (req, res) => {
     const plan = planRows[0];
     if (!plan) return res.status(404).json({ message: "Plan not found" });
 
+    // This route takes no payment, so it may only switch on FREE plans.
+    // A paid plan is switched on only by a confirmed payment (e.g.
+    // /confirm-paypal). Before this check, one click gave any paid plan away.
+    if (Number(plan.price_cents || 0) > 0) {
+      return res.status(402).json({
+        message: "This plan needs payment.",
+        requires_payment: true,
+      });
+    }
+
     await db.query(
       "UPDATE subscriptions SET canceled_at = NOW() WHERE user_id=$1 AND canceled_at IS NULL",
       [userId]
@@ -678,6 +692,14 @@ router.post("/subscribe", requireAuth, async (req, res) => {
           started_at, created_at, provider, provider_ref, renews_at, updated_at)
        VALUES ($1,$2,$3,$4,$5,'active',$6,
                NOW(),NOW(),$7,$8,$9,NOW())
+       -- one row per person (uniq_sub_user): switching plans updates it
+       ON CONFLICT (user_id) DO UPDATE SET
+         plan_id = EXCLUDED.plan_id, plan = EXCLUDED.plan,
+         plan_code = EXCLUDED.plan_code, plan_title = EXCLUDED.plan_title,
+         status = EXCLUDED.status, interval = EXCLUDED.interval,
+         started_at = EXCLUDED.started_at, provider = EXCLUDED.provider,
+         provider_ref = EXCLUDED.provider_ref, renews_at = EXCLUDED.renews_at,
+         canceled_at = NULL, updated_at = NOW()
        RETURNING *`,
       [
         userId,
@@ -806,6 +828,14 @@ router.post("/confirm-paypal", requireAuth, async (req, res) => {
           started_at, created_at, provider, provider_ref, renews_at, updated_at)
        VALUES ($1,$2,$3,$4,$5,'active',$6,
                NOW(),NOW(),'paypal',$7,$8,NOW())
+       -- one row per person (uniq_sub_user): switching plans updates it
+       ON CONFLICT (user_id) DO UPDATE SET
+         plan_id = EXCLUDED.plan_id, plan = EXCLUDED.plan,
+         plan_code = EXCLUDED.plan_code, plan_title = EXCLUDED.plan_title,
+         status = EXCLUDED.status, interval = EXCLUDED.interval,
+         started_at = EXCLUDED.started_at, provider = EXCLUDED.provider,
+         provider_ref = EXCLUDED.provider_ref, renews_at = EXCLUDED.renews_at,
+         canceled_at = NULL, updated_at = NOW()
        RETURNING *`,
       [userId, plan.id, code, code, human, interval, provider_ref, renews_at]
     );

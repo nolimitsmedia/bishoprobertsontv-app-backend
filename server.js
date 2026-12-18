@@ -307,6 +307,8 @@ app.use("/api/subscription", subscriptionRoutes);
 app.use("/api/collections", attachTeamAccess, collectionsRoutes);
 // Series / program pages (admin collections shown as a series)
 app.use("/api/series", attachTeamAccess, require("./routes/series"));
+// Viewer groups (Partners): list groups, manage members (Users area)
+app.use("/api/access-groups", require("./routes/accessGroups"));
 
 app.use("/api/live", attachTeamAccess, liveRoutes);
 // attachTeamAccess: only staff with the Content area see the stream key.

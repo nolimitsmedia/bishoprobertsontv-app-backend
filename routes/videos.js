@@ -1,4 +1,6 @@
 // server-api/routes/videos.js
+const accessGroups = require("../lib/accessGroups");
+accessGroups.ensureSchema().catch((e) => console.error("[accessGroups] schema", e.message));
 const express = require("express");
 const router = express.Router();
 const db = require("../db");
@@ -943,6 +945,12 @@ function previewClipView(row, previewSeconds) {
     embed_url: null,
     requires_login: true,
     preview_mode: "preview_clip",
+    ...(row.access_group
+      ? {
+          requires_group: String(row.access_group),
+          requires_group_label: accessGroups.groupLabel(String(row.access_group)),
+        }
+      : {}),
   };
 }
 
@@ -1077,7 +1085,7 @@ router.get("/public/embed-link", async (req, res) => {
     if (!m) return res.status(400).json({ ok: false, message: "Not a Bunny Stream link" });
     const guid = m[2];
     const r = await db.query(
-      `SELECT COALESCE(is_premium, TRUE) AS is_premium
+      `SELECT id, COALESCE(is_premium, TRUE) AS is_premium
          FROM videos
         WHERE bunny_video_id = $1 OR metadata->>'bunny_video_id' = $1
         LIMIT 1`,
@@ -1086,6 +1094,13 @@ router.get("/public/embed-link", async (req, res) => {
     const membersOnly = r.rows[0]?.is_premium === true;
     if (membersOnly && !req.access?.id && !req.user?.id) {
       return res.status(401).json({ ok: false, requires_login: true });
+    }
+    if (r.rows[0]?.id) {
+      const block = await accessGroups.blockForRequest(req, r.rows[0].id);
+      if (block)
+        return res
+          .status(403)
+          .json({ ok: false, ...accessGroups.blockedBody(block) });
     }
     res.setHeader("Cache-Control", "no-store");
     return res.json({ ok: true, url: signBunnyEmbed(url) });
@@ -1801,6 +1816,19 @@ router.get("/:id", authenticate, async (req, res) => {
       return res.status(403).json({ message: "Forbidden" });
     }
 
+    // Viewer group (Partners): only group members, staff and the uploader get
+    // the full video. Everyone else gets 403 + requires_group, and the pages
+    // fall back to the free preview with a "This video is for Partners" note.
+    if (!ownerOrAdmin && row.access_group) {
+      const block = await accessGroups.groupBlock({
+        group: String(row.access_group),
+        userId: req.user?.id,
+        staff: accessGroups.isStaffAccess(req.access),
+        ownerOrAdmin,
+      });
+      if (block) return res.status(403).json(accessGroups.blockedBody(block));
+    }
+
     if (row.playback_url && !row.video_url) {
       row.video_url = row.playback_url;
     }
@@ -2072,6 +2100,27 @@ router.put("/:id", authenticate, async (req, res) => {
       } else {
         sets.push(`${k} = $${i++}`);
         vals.push(v === undefined ? null : v);
+      }
+    }
+
+    // Who can watch: "" / null = everyone signed in; a group key (e.g.
+    // "partners") = that group only. A group video is always members-only, so
+    // signed-out visitors still get just the preview.
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, "access_group")) {
+      const raw = String(req.body.access_group || "").trim().toLowerCase();
+      if (raw && !accessGroups.isKnownGroup(raw)) {
+        await db.query("ROLLBACK");
+        return res.status(400).json({ message: "Unknown viewer group" });
+      }
+      await accessGroups.ensureSchema();
+      sets.push(`access_group = $${i++}`);
+      vals.push(raw || null);
+      if (raw && !sets.some((x) => x.startsWith("is_premium ="))) {
+        sets.push(`is_premium = TRUE`);
+      } else if (raw) {
+        const at = sets.findIndex((x) => x.startsWith("is_premium ="));
+        const n = Number((sets[at].match(/\$(\d+)/) || [])[1]);
+        if (n) vals[n - 1] = true;
       }
     }
 

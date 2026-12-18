@@ -3,6 +3,7 @@ const router = express.Router();
 const db = require("../db");
 const { requireAuth } = require("../middleware/auth");
 const wasabi = require("../services/importer/providers/importWasabi");
+const accessGroups = require("../lib/accessGroups");
 
 // GET /api/videos/:id/playback-url
 router.get("/:id/playback-url", async (req, res) => {
@@ -32,12 +33,27 @@ router.get("/:id/playback-url", async (req, res) => {
     if (visibility === "private" || v.is_premium || !v.is_published) {
       // requireAuth is middleware style; call it inline to avoid creating a second route
       return requireAuth(req, res, async () => {
-        const out = await resolvePlaybackUrl(v);
-        return res.json(out);
+        // Errors here must be answered, not thrown: an uncaught error in this
+        // callback used to stop the whole server.
+        try {
+          // Viewer group (Partners): members of the group, staff and the uploader only
+          const block = await accessGroups.blockForRequest(req, v.id);
+          if (block)
+            return res.status(403).json({ ok: false, ...accessGroups.blockedBody(block) });
+          const out = await resolvePlaybackUrl(v);
+          return res.json(out);
+        } catch (err) {
+          console.error("[playback-url]", err.message);
+          if (!res.headersSent)
+            res.status(500).json({ ok: false, message: "Server error" });
+        }
       });
     }
 
-    // public/unlisted
+    // public/unlisted (a group video is always members-only; checked anyway)
+    const block = await accessGroups.blockForRequest(req, v.id);
+    if (block)
+      return res.status(403).json({ ok: false, ...accessGroups.blockedBody(block) });
     const out = await resolvePlaybackUrl(v);
     return res.json(out);
   } catch (e) {
@@ -56,12 +72,19 @@ async function resolvePlaybackUrl(videoRow) {
     // piggy-back on provider internals by calling makeRemoteUrl for direct URL base
     // We still need access_mode + ttl; easiest is to read active config here again:
     const r = await db.query(
-      `SELECT meta
+      `SELECT config AS meta
        FROM storage_connections
        WHERE provider='wasabi' AND is_active=TRUE
        LIMIT 1`,
     );
-    const meta = r.rows?.[0]?.meta || {};
+    let meta = r.rows?.[0]?.meta || {};
+    if (typeof meta === "string") {
+      try {
+        meta = JSON.parse(meta);
+      } catch {
+        meta = {};
+      }
+    }
     return {
       endpoint: meta.endpoint,
       bucket: meta.bucket,
