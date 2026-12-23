@@ -4,10 +4,16 @@
 // Phase 2D: checks this server's settings and says, in plain words, what is
 // missing or unsafe. Run on the server (Render › Shell) or locally:
 //   node scripts/check-env.js
-try {
-  require("dotenv").config();
-} catch {
-  /* use the environment as is */
+// node --env-file=<a ministry's exported .env> scripts/check-env.js checks THAT
+// file only: the local .env (this computer's own ministry) is then not read, so
+// it can't fill in settings the checked server doesn't have.
+const usingEnvFile = process.execArgv.some((a) => a.startsWith("--env-file"));
+if (!usingEnvFile) {
+  try {
+    require("dotenv").config();
+  } catch {
+    /* use the environment as is */
+  }
 }
 const e = process.env;
 const rows = [];
