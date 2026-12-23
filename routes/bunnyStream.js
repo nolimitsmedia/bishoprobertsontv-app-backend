@@ -508,10 +508,8 @@ async function pickDownloadableSource(original) {
     candidates.push({ how: "saved address", url: original });
   // Hotlink protection ("Allowed Referrers") also answers 403 to requests that
   // don't come from the website: try every form as coming from the site too.
-  const site = String(
-    process.env.PUBLIC_SITE_URL ||
-      "https://nolimitsmedia.github.io/bishoprobertsontv-app/",
-  ).trim();
+  // This ministry's own site (no fallback to another ministry's address).
+  const site = String(process.env.PUBLIC_SITE_URL || "").trim();
   const siteOrigin = (() => {
     try {
       return new URL(site).origin + "/";

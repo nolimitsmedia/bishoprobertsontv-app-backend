@@ -28,7 +28,7 @@ if (!/^https:\/\//.test(site) || !/^https:\/\//.test(api)) {
 const origins = new Set([new URL(site).origin, ...(P.extra_origins || [])]);
 
 const lines = [
-  `# ${P.site_name} — generated from client-profile/profile.json`,
+  `# ${P.site_name} — generated from ${file.replace(/\\/g, "/")}`,
   `SITE_NAME=${P.site_name}`,
   `PUBLIC_SITE_URL=${site}`,
   `PUBLIC_BASE_URL=${api}`,
@@ -36,6 +36,20 @@ const lines = [
   `CALENDAR_TIMEZONE=${P.timezone}`,
 ];
 if (P.community_channels) lines.push(`COMMUNITY_CHANNELS=${P.community_channels}`);
+// Viewer groups (e.g. Partners): "key:Label,key2:Label 2". Default partners:Partners.
+if (P.access_groups) lines.push(`ACCESS_GROUPS=${P.access_groups}`);
+// Contact page details (used once, when the Contact page is first created).
+// Missing ones show as [fill-in] placeholders the admin edits in Admin > Pages.
+const contact = [
+  ["CONTACT_EMAIL", P.contact_email],
+  ["CONTACT_PHONE", P.contact_phone],
+  ["CONTACT_ADDRESS", Array.isArray(P.contact_address) ? P.contact_address.join("|") : P.contact_address],
+  ["CONTACT_HOURS", P.contact_hours],
+];
+for (const [k, v] of contact) if (v) lines.push(`${k}=${v}`);
+const missing = contact.filter(([, v]) => !v).map(([k]) => k);
+if (missing.length)
+  lines.push(`# Not in profile.json (placeholders until set): ${missing.join(", ")}`);
 if (process.argv.includes("--new")) {
   lines.push(
     "# New server only — generated once; never change them afterwards:",

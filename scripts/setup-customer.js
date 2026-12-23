@@ -72,7 +72,7 @@ async function tableExists(name) {
     const base = path.join(__dirname, "..", "db", "base_schema.sql");
     if (!fs.existsSync(base))
       fail(
-        "This database is empty and db/base_schema.sql is missing. See WHITE_LABEL_GUIDE.md › Base schema.",
+        "This database is empty and db/base_schema.sql is missing. Make it from a working server: node scripts/export-schema.js, then copy schema.sql to db/base_schema.sql.",
       );
     console.log("• Creating the base schema…");
     await db.query(fs.readFileSync(base, "utf8"));
@@ -175,10 +175,10 @@ async function tableExists(name) {
     `\n✓ Done. Sign in as ${ownerEmail}, then finish the brand in Content › Site Settings.`,
   );
   console.log(
-    "  Frontend: set REACT_APP_SITE_NAME, REACT_APP_SITE_URL, REACT_APP_LIVE_CHANNEL_ID",
+    "  Website: add the ministry's folder in admin-panel/ministries/ and push —",
   );
   console.log(
-    "  (and REACT_APP_ROUTER=browser for clean addresses) — see WHITE_LABEL_GUIDE.md.\n",
+    "  see admin-panel/ministries/_example/README.md (Adding a ministry).\n",
   );
   await db.pool?.end?.();
   process.exit(0);

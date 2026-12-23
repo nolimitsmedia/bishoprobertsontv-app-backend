@@ -45,6 +45,17 @@ else {
 for (const [k, msg] of [
   ["BUNNY_STREAM_API_KEY", "video uploads/playback need the ministry's Bunny Stream library (or set it in Admin › Integration › Cloud Storage)"],
 ]) if (!has(k)) add("!", k, msg);
+// Bunny Stream (lessons from BishopRobertson.TV, Dec 2026)
+if (has("BUNNY_STREAM_API_KEY")) {
+  if (!has("BUNNY_STREAM_LIBRARY_ID"))
+    add("✗", "BUNNY_STREAM_LIBRARY_ID", "missing — uploads can't reach the ministry's video library");
+  if (!has("BUNNY_STREAM_CDN_HOST"))
+    add("✗", "BUNNY_STREAM_CDN_HOST", "missing — free previews fail (Bunny answers 403). Bunny › Stream › library › API › CDN Hostname (vz-xxxxxxxx-xxx.b-cdn.net)");
+  else if (/^vz-\d+\.b-cdn\.net$/i.test(String(e.BUNNY_STREAM_CDN_HOST).replace(/^https?:\/\//, "").replace(/\/.*$/, "")))
+    add("✗", "BUNNY_STREAM_CDN_HOST", "looks guessed (vz-<library number>) — copy the real CDN Hostname from Bunny › Stream › library › API");
+  if (!has("BUNNY_STREAM_TOKEN_KEY") && !has("BUNNY_EMBED_TOKEN_KEY"))
+    add("!", "BUNNY_STREAM_TOKEN_KEY", "missing — full videos aren't protected: anyone with a video's ID can play it. Turn on Embed view token authentication in Bunny › Stream › library › Security and paste its key here");
+}
 if (e.MAILGUN_API_KEY && !e.MAILGUN_DOMAIN) add("!", "MAILGUN_DOMAIN", "Mailgun key set without a domain");
 
 if (!rows.length) {

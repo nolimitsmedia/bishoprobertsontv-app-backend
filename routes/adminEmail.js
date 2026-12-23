@@ -259,7 +259,7 @@ router.post("/test", requireAuth, requireAdmin, async (req, res) => {
     return res.status(400).json({ ok: false, error: e.message });
   }
 
-  const siteName = process.env.SITE_NAME || "BishopRobertson.TV";
+  const siteName = process.env.SITE_NAME || "Our Ministry";
   const content = testEmailContent({
     provider: cfg.provider,
     from: cfg.settings.from_email,
