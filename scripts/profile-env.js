@@ -36,6 +36,9 @@ const lines = [
   `CALENDAR_TIMEZONE=${P.timezone}`,
 ];
 if (P.community_channels) lines.push(`COMMUNITY_CHANNELS=${P.community_channels}`);
+// "payments": false = free accounts only (Terms/Privacy wording; the website hides
+// Subscribe and pricing). Left out = payments on.
+if (P.payments === false) lines.push("PAYMENTS=false");
 // Viewer groups (e.g. Partners): "key:Label,key2:Label 2". Default partners:Partners.
 if (P.access_groups) lines.push(`ACCESS_GROUPS=${P.access_groups}`);
 // Contact page details (used once, when the Contact page is first created).
