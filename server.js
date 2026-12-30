@@ -456,7 +456,7 @@ app.use("/api/admin/users", adminUsersRoutes);
 app.use("/api/admin/wasabi", contentStaff, require("./routes/wasabiImport")); // admin or Content Manager
 // app.use("/api/storage", require("./routes/storage"));
 app.use("/api/admin/storage", require("./routes/storage"));
-app.use("/api/admin/import-jobs", require("./routes/importJobs"));
+// The old job-based importer (/api/admin/import-jobs) was retired; Cloud Storage replaces it.
 // Cloud Storage: connect any cloud storage + the customer's own Bunny Stream library
 app.use(
   "/api/admin/cloud-storage",

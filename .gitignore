@@ -22,3 +22,6 @@ ffprobe-static/
 
 notifications/*.json
 uploads/
+
+# made by scripts/export-schema.js; the kept copy is db/base_schema.sql
+/schema.sql
