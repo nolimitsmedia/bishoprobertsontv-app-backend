@@ -309,6 +309,8 @@ app.use("/api/collections", attachTeamAccess, collectionsRoutes);
 app.use("/api/series", attachTeamAccess, require("./routes/series"));
 // Viewer groups (Partners): list groups, manage members (Users area)
 app.use("/api/access-groups", require("./routes/accessGroups"));
+// Members delete their own account (Google Play rule)
+app.use("/api/account-deletion", require("./routes/accountDeletion"));
 
 app.use("/api/live", attachTeamAccess, liveRoutes);
 // attachTeamAccess: only staff with the Content area see the stream key.
